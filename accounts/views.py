@@ -6,6 +6,7 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from .decorators import role_required
@@ -57,7 +58,9 @@ def login_view(request):
                 login(request, user)
                 messages.success(request, f"Welcome back, {user.full_name}!")
                 next_url = request.GET.get("next", "")
-                if next_url.startswith("/") and not next_url.startswith("//"):
+                # Only follow `next` if it stays on this site (blocks open redirects like //evil.com or /\\evil.com).
+                if next_url and url_has_allowed_host_and_scheme(
+                        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
                     return redirect(next_url)
                 return redirect("accounts:dashboard")
             if target:
