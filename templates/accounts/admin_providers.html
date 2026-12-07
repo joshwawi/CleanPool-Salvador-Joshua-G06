@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Verify Providers{% endblock %}
+{% block content %}
+<div class="card">
+  <h1>Provider verification</h1>
+  <p class="help">Providers must be verified before they can publish services (BR-06).</p>
+  <table>
+    <tr><th>Provider</th><th>Email</th><th>Status</th><th></th></tr>
+    {% for p in providers %}
+    <tr>
+      <td>{{ p.full_name }}</td><td>{{ p.email }}</td>
+      <td>{% if p.is_verified %}Verified{% else %}Pending{% endif %}</td>
+      <td>
+        {% if p.is_verified %}
+        <form method="post" action="{% url 'accounts:provider_verify' p.pk 'revoke' %}" style="margin:0">{% csrf_token %}
+          <button type="submit" style="color:var(--err);background:none;border:0;cursor:pointer">Revoke</button>
+        </form>
+        {% else %}
+        <form method="post" action="{% url 'accounts:provider_verify' p.pk 'verify' %}" style="margin:0">{% csrf_token %}
+          <button type="submit" class="btn" style="margin:0;padding:.3rem .8rem">Verify</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% empty %}<tr><td colspan="4" class="help">No providers have registered yet.</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

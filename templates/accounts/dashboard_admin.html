@@ -8,7 +8,8 @@
   <div class="stat"><b>{{ provider_count }}</b>Providers</div>
   <div class="stat"><b>{{ pool_count }}</b>Pools ({{ open_pool_count }} open)</div>
 </div>
-<p><a class="btn" href="{% url 'pools:admin_pools' %}">Manage all pools</a></p>
+<p><a class="btn" href="{% url 'pools:admin_pools' %}">Manage all pools</a>
+<a class="btn secondary" href="{% url 'accounts:admin_providers' %}">Verify providers ({{ pending_provider_count }} pending)</a></p>
 <div class="card" style="margin-top:1rem">
   <h2>Recent registrations</h2>
   <table>

@@ -11,7 +11,8 @@ PW = "StrongPass!234"
 
 
 def make_user(email, role):
-    return User.objects.create_user(email, PW, full_name=email.split("@")[0], role=role)
+    return User.objects.create_user(email, PW, full_name=email.split("@")[0], role=role,
+                                    is_verified=(role == "provider"))
 
 
 class ServiceManagementTests(TestCase):
@@ -354,3 +355,46 @@ class PoolBookingTests(TestCase):
                 if a is None:
                     a = [pool.pk] if name == "pools:pool_detail" else [self.svc.pk]
                 self.assertEqual(self.client.get(reverse(name, args=a)).status_code, 200, name)
+
+
+class ProviderVerificationTests(TestCase):
+    """BR-06: only admin-verified providers can publish services."""
+
+    def setUp(self):
+        self.prov = User.objects.create_user("np@test.com", PW, full_name="New Prov", role="provider")
+        self.admin = make_user("adm@test.com", "admin")
+
+    def _post_service(self):
+        return self.client.post(reverse("pools:service_create"), {
+            "title": "Window cleaning", "category": "office", "service_area": "Cebu",
+            "price_per_sqm": "40", "description": "", "is_published": "on"})
+
+    def test_unverified_provider_cannot_publish(self):
+        self.client.login(username="np@test.com", password=PW)
+        r = self._post_service()
+        self.assertEqual(r.status_code, 200)  # form re-rendered with error
+        self.assertFalse(Service.objects.exists())
+
+    def test_admin_verifies_then_provider_can_publish(self):
+        self.client.login(username="adm@test.com", password=PW)
+        self.client.post(reverse("accounts:provider_verify", args=[self.prov.pk, "verify"]))
+        self.prov.refresh_from_db()
+        self.assertTrue(self.prov.is_verified)
+        self.client.logout()
+        self.client.login(username="np@test.com", password=PW)
+        self.assertEqual(self._post_service().status_code, 302)
+        self.assertTrue(Service.objects.get().is_published)
+
+    def test_revoke_unpublishes_services_and_non_admin_blocked(self):
+        self.prov.is_verified = True
+        self.prov.save()
+        svc = Service.objects.create(provider=self.prov, title="Office clean", service_area="X",
+                                     price_per_sqm=Decimal("10"), is_published=True)
+        self.client.login(username="np@test.com", password=PW)
+        self.assertEqual(self.client.post(reverse("accounts:provider_verify", args=[self.prov.pk, "revoke"])).status_code, 403)
+        self.client.logout()
+        self.client.login(username="adm@test.com", password=PW)
+        self.client.post(reverse("accounts:provider_verify", args=[self.prov.pk, "revoke"]))
+        svc.refresh_from_db()
+        self.assertFalse(svc.is_published)
+        self.assertEqual(self.client.get(reverse("accounts:provider_verify", args=[self.prov.pk, "verify"])).status_code, 405)
