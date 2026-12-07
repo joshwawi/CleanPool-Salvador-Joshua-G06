@@ -3,7 +3,6 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import Sum
 
 
 class Service(models.Model):
@@ -34,14 +33,16 @@ class Service(models.Model):
     class Meta:
         db_table = "services"
         ordering = ["-created_at"]
+        constraints = [models.CheckConstraint(condition=models.Q(price_per_sqm__gt=0), name="service_price_positive")]
 
     def __str__(self):
         return self.title
 
     def discount_for(self, participants):
         """Best tier discount (%) reached with this many participating businesses."""
-        tier = self.tiers.filter(min_participants__lte=participants).order_by("-min_participants").first()
-        return tier.discount_percent if tier else Decimal("0")
+        # Computed in Python over tiers.all() so list pages can prefetch tiers (no query per row).
+        reached = [t.discount_percent for t in self.tiers.all() if t.min_participants <= participants]
+        return max(reached, default=Decimal("0"))
 
 
 class PricingTier(models.Model):
@@ -61,7 +62,12 @@ class PricingTier(models.Model):
     class Meta:
         db_table = "pricing_tiers"
         ordering = ["min_participants"]
-        constraints = [models.UniqueConstraint(fields=["service", "min_participants"], name="uniq_tier_per_service")]
+        constraints = [
+            models.UniqueConstraint(fields=["service", "min_participants"], name="uniq_tier_per_service"),
+            models.CheckConstraint(condition=models.Q(discount_percent__gte=1, discount_percent__lte=90),
+                                   name="tier_discount_1_to_90"),
+            models.CheckConstraint(condition=models.Q(min_participants__gte=2), name="tier_min_participants_gte_2"),
+        ]
 
     @property
     def discounted_price(self):
@@ -88,7 +94,9 @@ class Pool(models.Model):
     MIN_TO_CONFIRM = 2  # a pool needs at least 2 businesses to be confirmed
 
     pool_id = models.AutoField(primary_key=True)
-    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="pools_created")
+    # PROTECT: a user who organised pools cannot be hard-deleted (suspend the account instead), so other
+    # businesses never lose a booking because someone else's account was removed.
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="pools_created")
     service = models.ForeignKey(Service, on_delete=models.PROTECT, related_name="pools")
     title = models.CharField(max_length=120)
     location = models.CharField(max_length=160, help_text="Building / district where the cleaning happens.")
@@ -104,6 +112,8 @@ class Pool(models.Model):
     class Meta:
         db_table = "pools"
         ordering = ["scheduled_date", "-created_at"]
+        constraints = [models.CheckConstraint(condition=models.Q(max_participants__gte=2, max_participants__lte=50),
+                                              name="pool_max_participants_2_to_50")]
 
     def __str__(self):
         return self.title
@@ -114,11 +124,11 @@ class Pool(models.Model):
 
     @property
     def participant_count(self):
-        return self.memberships.count()
+        return len(self.memberships.all())  # uses prefetch_related("memberships") when available
 
     @property
     def total_area(self):
-        return self.memberships.aggregate(t=Sum("area_sqm"))["t"] or Decimal("0")
+        return sum((m.area_sqm for m in self.memberships.all()), Decimal("0"))
 
     @property
     def spots_left(self):
@@ -140,7 +150,9 @@ class Pool(models.Model):
     @property
     def next_tier(self):
         """The next discount tier not yet reached (to encourage more businesses to join)."""
-        return self.service.tiers.filter(min_participants__gt=self.participant_count).order_by("min_participants").first()
+        count = self.participant_count
+        higher = [t for t in self.service.tiers.all() if t.min_participants > count]
+        return min(higher, key=lambda t: t.min_participants, default=None)
 
 
 class PoolMembership(models.Model):
@@ -148,10 +160,11 @@ class PoolMembership(models.Model):
 
     membership_id = models.AutoField(primary_key=True)
     pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="memberships")
-    client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="pool_memberships")
+    client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="pool_memberships")
     business_name = models.CharField(max_length=120)
     area_sqm = models.DecimalField(
-        max_digits=8, decimal_places=2, validators=[MinValueValidator(Decimal("10"))],
+        max_digits=8, decimal_places=2,
+        validators=[MinValueValidator(Decimal("10")), MaxValueValidator(Decimal("100000"))],
         verbose_name="Area to clean (sqm)",
     )
     notes = models.CharField(max_length=255, blank=True)
@@ -160,7 +173,10 @@ class PoolMembership(models.Model):
     class Meta:
         db_table = "pool_memberships"
         ordering = ["joined_at"]
-        constraints = [models.UniqueConstraint(fields=["pool", "client"], name="uniq_membership_per_pool")]
+        constraints = [
+            models.UniqueConstraint(fields=["pool", "client"], name="uniq_membership_per_pool"),
+            models.CheckConstraint(condition=models.Q(area_sqm__gte=10), name="membership_area_gte_10"),
+        ]
 
     def __str__(self):
         return f"{self.business_name} in {self.pool}"
