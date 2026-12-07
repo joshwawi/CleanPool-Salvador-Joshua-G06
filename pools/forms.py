@@ -12,11 +12,23 @@ class ServiceForm(forms.ModelForm):
         fields = ["title", "category", "service_area", "price_per_sqm", "description", "is_published"]
         widgets = {"description": forms.Textarea(attrs={"rows": 4})}
 
+    def __init__(self, *args, provider=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.provider = provider
+
     def clean_title(self):
         title = self.cleaned_data["title"].strip()
         if len(title) < 5:
             raise forms.ValidationError("Title must be at least 5 characters.")
         return title
+
+    def clean_is_published(self):
+        publish = self.cleaned_data.get("is_published")
+        # BR-06: only admin-verified providers may publish services.
+        if publish and self.provider is not None and not self.provider.is_verified:
+            raise forms.ValidationError(
+                "Your provider account has not been verified by an administrator yet, so you cannot publish services.")
+        return publish
 
 
 class PricingTierForm(forms.ModelForm):
@@ -49,7 +61,7 @@ class PoolForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.creating = self.instance.pk is None
-        self.fields["service"].queryset = Service.objects.filter(is_published=True)
+        self.fields["service"].queryset = Service.objects.filter(is_published=True, provider__is_verified=True)
         self.fields["service"].label_from_instance = lambda s: f"{s.title} – {s.service_area} (₱{s.price_per_sqm}/sqm)"
         if self.creating:
             self.fields["business_name"].required = True

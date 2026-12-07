@@ -29,7 +29,7 @@ def service_list(request):
 
 @provider_only
 def service_create(request):
-    form = ServiceForm(request.POST or None)
+    form = ServiceForm(request.POST or None, provider=request.user)
     if request.method == "POST":
         if form.is_valid():
             service = form.save(commit=False)
@@ -51,7 +51,7 @@ def service_detail(request, pk):
 @provider_only
 def service_edit(request, pk):
     service = _own_service(request, pk)
-    form = ServiceForm(request.POST or None, instance=service)
+    form = ServiceForm(request.POST or None, instance=service, provider=request.user)
     if request.method == "POST":
         if form.is_valid():
             form.save()

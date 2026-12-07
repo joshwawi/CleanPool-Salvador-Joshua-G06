@@ -40,6 +40,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     role = models.CharField(max_length=10, choices=ROLE_CHOICES, default=ROLE_CLIENT)  # BR-02
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="active")  # BR-04
     profile_photo = models.ImageField(upload_to="profile_photos/", blank=True, null=True)
+    is_verified = models.BooleanField(
+        default=False, help_text="Providers must be verified by an admin before publishing services (BR-06).")
     failed_login_count = models.PositiveSmallIntegerField(default=0)
     locked_until = models.DateTimeField(null=True, blank=True)  # BR-03
     created_at = models.DateTimeField(default=timezone.now)
