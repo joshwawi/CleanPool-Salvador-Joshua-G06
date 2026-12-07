@@ -18,6 +18,7 @@
     </tr>
     {% endfor %}
   </table>
+  {% include "pools/_pagination.html" %}
   {% else %}<p class="help">You have not created any services yet.</p>{% endif %}
 </div>
 {% endblock %}

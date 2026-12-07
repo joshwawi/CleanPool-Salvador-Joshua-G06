@@ -398,3 +398,25 @@ class ProviderVerificationTests(TestCase):
         svc.refresh_from_db()
         self.assertFalse(svc.is_published)
         self.assertEqual(self.client.get(reverse("accounts:provider_verify", args=[self.prov.pk, "verify"])).status_code, 405)
+
+
+class PaginationTests(TestCase):
+    def setUp(self):
+        self.prov = make_user("pg@test.com", "provider")
+        self.c = make_user("pgc@test.com", "client")
+        self.svc = Service.objects.create(provider=self.prov, title="Pagination svc", service_area="X",
+                                          price_per_sqm=Decimal("10"), is_published=True)
+        from datetime import date, timedelta
+        from .models import Pool
+        for i in range(12):
+            Pool.objects.create(created_by=self.c, service=self.svc, title=f"Pool number {i}", location="L",
+                                scheduled_date=date.today() + timedelta(days=5 + i))
+        self.client.login(username="pgc@test.com", password=PW)
+
+    def test_list_is_paginated_and_bad_page_does_not_crash(self):
+        r = self.client.get(reverse("pools:pool_list"))
+        self.assertEqual(len(r.context["pools"]), 10)
+        self.assertContains(r, "Page 1 of 2")
+        self.assertEqual(len(self.client.get(reverse("pools:pool_list") + "?page=2").context["pools"]), 2)
+        for bad in ("abc", "999", "-1"):
+            self.assertEqual(self.client.get(reverse("pools:pool_list") + f"?page={bad}").status_code, 200)
