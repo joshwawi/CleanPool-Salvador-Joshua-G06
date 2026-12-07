@@ -14,7 +14,14 @@ python manage.py createsuperuser   # creates the Admin role account
 python manage.py seed_demo         # optional: demo accounts + sample service/pool
 python manage.py runserver
 ```
-Run tests: `python manage.py test`
+
+## Running the tests
+```bash
+python manage.py test            # all tests (accounts + pools), ~75 tests
+python manage.py test pools      # core feature only
+```
+Tests automatically use a throw-away in-memory SQLite database, so they never need CREATE DATABASE rights on
+PostgreSQL / Supabase and never touch real data. Your `.env` is not needed to run them.
 
 ## Roles
 - **Client / Provider** – self-register at `/register/`
@@ -44,6 +51,17 @@ CleanPool lets small businesses **pool** their cleaning needs so they can share 
 
 **Demo accounts** (`python manage.py seed_demo`, password `CleanPool#2026`): `client1@cleanpool.test`, `client2@cleanpool.test`, `provider@cleanpool.test`, `admin@cleanpool.test`.
 
+## Phase 3 – Hardening (no new features)
+- **Provider verification (BR-06):** admins verify/revoke providers at `/manage/providers/`; only verified providers can publish services.
+- **Validation & errors:** server-side rules on every form (future date within 1 year, 2–50 businesses, area 10–100,000 sqm, tier discounts must rise with pool size, no double booking on the same date), custom 403/404/500/CSRF pages, `get_object_or_404` everywhere.
+- **Security:** login + role checked inside each view, records scoped to their owner, POST + CSRF for every change, safe `next` redirect, suspended users logged out immediately, secrets and `DEBUG` only from `.env`.
+- **Data integrity:** DB `CHECK` / unique constraints, `PROTECT` on user foreign keys, `transaction.atomic()` + row locks on status changes, redirect-after-POST, `select_related` / `prefetch_related` on list pages, confirmation before destructive actions, pagination (10 per page).
+
+To see the custom 404/500 pages set `DEBUG=False` in `.env` (with `DEBUG=True` Django shows its own debug page).
+After pulling Phase 3 run `python manage.py migrate` (adds `accounts 0002` and `pools 0003`), then log in as the admin and verify your provider accounts.
+
 ## Git workflow
-`main` (stable) ← `develop` (integration) ← `feature/<name>` (one per feature, via Pull Request).
-Branches for this phase: `feature/service-management`, `feature/pool-booking`.
+`main` (stable, no direct commits) ← `develop` (integration) ← work branches created from `develop`:
+`fix/<issue>`, `hardening/<area>`, `test/<area>`, each merged through a Pull Request.
+Phase 3 branches: `fix/iss-01-provider-verification`, `fix/iss-02-pagination-test-db`, `hardening/validation-errors`,
+`hardening/access-control`, `hardening/data-integrity`, `test/core-feature-tests`.
