@@ -20,5 +20,6 @@
     {% empty %}<tr><td colspan="7" class="help">You have not joined any pool yet.</td></tr>
     {% endfor %}
   </table>
+  {% include "pools/_pagination.html" %}
 </div>
 {% endblock %}

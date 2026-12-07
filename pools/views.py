@@ -2,6 +2,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -13,6 +14,15 @@ from .forms import MembershipForm, PoolForm, PricingTierForm, ServiceForm
 from .models import Pool, PoolMembership, PricingTier, Service
 
 provider_only = role_required(User.ROLE_PROVIDER)
+PAGE_SIZE = 10
+
+
+def paginate(request, queryset, per_page=PAGE_SIZE):
+    """Return (page, querystring) - invalid or out-of-range page numbers fall back safely."""
+    page = Paginator(queryset, per_page).get_page(request.GET.get("page"))
+    params = request.GET.copy()
+    params.pop("page", None)
+    return page, params.urlencode()
 
 
 def _own_service(request, pk):
@@ -23,8 +33,8 @@ def _own_service(request, pk):
 # ---------- Provider: services ----------
 @provider_only
 def service_list(request):
-    services = Service.objects.filter(provider=request.user).prefetch_related("tiers")
-    return render(request, "pools/service_list.html", {"services": services})
+    services, qs = paginate(request, Service.objects.filter(provider=request.user).prefetch_related("tiers"))
+    return render(request, "pools/service_list.html", {"services": services, "page_obj": services, "qs": qs})
 
 
 @provider_only
@@ -129,14 +139,17 @@ def pool_list(request):
         pools = pools.filter(Q(title__icontains=q) | Q(location__icontains=q) | Q(service__title__icontains=q)
                              | Q(service__service_area__icontains=q))
     joined_ids = set(request.user.pool_memberships.values_list("pool_id", flat=True))
-    return render(request, "pools/pool_list.html", {"pools": pools, "q": q, "joined_ids": joined_ids})
+    pools, qs = paginate(request, pools)
+    return render(request, "pools/pool_list.html",
+                  {"pools": pools, "page_obj": pools, "qs": qs, "q": q, "joined_ids": joined_ids})
 
 
 @client_only
 def my_pools(request):
     memberships = (request.user.pool_memberships.select_related("pool", "pool__service")
-                   .order_by("pool__scheduled_date"))
-    return render(request, "pools/my_pools.html", {"memberships": memberships})
+                   .order_by("pool__scheduled_date", "pk"))
+    memberships, qs = paginate(request, memberships)
+    return render(request, "pools/my_pools.html", {"memberships": memberships, "page_obj": memberships, "qs": qs})
 
 
 # ---------- Client: create / read / update / delete a pool ----------
@@ -285,8 +298,9 @@ def provider_pools(request):
     status = request.GET.get("status", "")
     if status in dict(Pool.STATUS_CHOICES):
         pools = pools.filter(status=status)
+    pools, qs = paginate(request, pools)
     return render(request, "pools/provider_pools.html",
-                  {"pools": pools, "status": status, "status_choices": Pool.STATUS_CHOICES})
+                  {"pools": pools, "page_obj": pools, "qs": qs, "status": status, "status_choices": Pool.STATUS_CHOICES})
 
 
 @require_POST
@@ -337,5 +351,6 @@ def admin_pools(request):
     status = request.GET.get("status", "")
     if status in dict(Pool.STATUS_CHOICES):
         pools = pools.filter(status=status)
+    pools, qs = paginate(request, pools)
     return render(request, "pools/admin_pools.html",
-                  {"pools": pools, "status": status, "status_choices": Pool.STATUS_CHOICES})
+                  {"pools": pools, "page_obj": pools, "qs": qs, "status": status, "status_choices": Pool.STATUS_CHOICES})
