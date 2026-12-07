@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 from django.contrib.messages import constants as messages
@@ -64,6 +65,12 @@ DATABASES = {
         "OPTIONS": {"sslmode": os.environ.get("DB_SSLMODE", "prefer").split()[0]},
     }
 }
+
+# `python manage.py test` runs against a throw-away in-memory SQLite database, so tests never need
+# CREATE DATABASE rights on PostgreSQL / Supabase (and never touch real data).
+if "test" in sys.argv:
+    DATABASES["default"] = {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]  # fast hashing, tests only
 
 AUTH_USER_MODEL = "accounts.User"
 
