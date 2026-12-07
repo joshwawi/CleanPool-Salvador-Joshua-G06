@@ -4,8 +4,9 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from .decorators import role_required
@@ -57,7 +58,9 @@ def login_view(request):
                 login(request, user)
                 messages.success(request, f"Welcome back, {user.full_name}!")
                 next_url = request.GET.get("next", "")
-                if next_url.startswith("/") and not next_url.startswith("//"):
+                # Only follow `next` if it stays on this site (blocks open redirects like //evil.com or /\\evil.com).
+                if next_url and url_has_allowed_host_and_scheme(
+                        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
                     return redirect(next_url)
                 return redirect("accounts:dashboard")
             if target:
@@ -117,9 +120,36 @@ def admin_dashboard(request):
         "provider_count": User.objects.filter(role=User.ROLE_PROVIDER).count(),
         "pool_count": Pool.objects.count(),
         "open_pool_count": Pool.objects.filter(status=Pool.STATUS_OPEN).count(),
+        "pending_provider_count": User.objects.filter(role=User.ROLE_PROVIDER, is_verified=False).count(),
         "recent_users": User.objects.order_by("-created_at")[:10],
     }
     return render(request, "accounts/dashboard_admin.html", ctx)
+
+
+@role_required(User.ROLE_ADMIN)
+def admin_providers(request):
+    """Admin list of providers with verify / revoke buttons (BR-06)."""
+    providers = User.objects.filter(role=User.ROLE_PROVIDER).order_by("is_verified", "-created_at")
+    return render(request, "accounts/admin_providers.html", {"providers": providers})
+
+
+@require_POST
+@role_required(User.ROLE_ADMIN)
+def provider_verify(request, pk, action):
+    provider = get_object_or_404(User, pk=pk, role=User.ROLE_PROVIDER)
+    if action == "verify":
+        provider.is_verified = True
+        provider.save(update_fields=["is_verified"])
+        messages.success(request, f"{provider.full_name} is now a verified provider.")
+    elif action == "revoke":
+        provider.is_verified = False
+        provider.save(update_fields=["is_verified"])
+        # Revoked providers can no longer have published services.
+        provider.services.update(is_published=False)
+        messages.success(request, f"Verification revoked for {provider.full_name}; their services were unpublished.")
+    else:
+        messages.error(request, "Unknown action.")
+    return redirect("accounts:admin_providers")
 
 
 @login_required

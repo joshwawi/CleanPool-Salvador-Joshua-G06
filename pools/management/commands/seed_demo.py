@@ -21,7 +21,7 @@ class Command(BaseCommand):
             return u
 
         user("admin@cleanpool.test", "Demo Admin", User.ROLE_ADMIN, is_staff=True, is_superuser=True)
-        prov = user("provider@cleanpool.test", "Sparkle Cleaners", User.ROLE_PROVIDER)
+        prov = user("provider@cleanpool.test", "Sparkle Cleaners", User.ROLE_PROVIDER, is_verified=True)
         c1 = user("client1@cleanpool.test", "Maria Santos", User.ROLE_CLIENT)
         c2 = user("client2@cleanpool.test", "Juan Dela Cruz", User.ROLE_CLIENT)
 
