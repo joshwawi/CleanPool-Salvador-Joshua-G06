@@ -12,7 +12,7 @@
       <td>{% if p.is_verified %}Verified{% else %}Pending{% endif %}</td>
       <td>
         {% if p.is_verified %}
-        <form method="post" action="{% url 'accounts:provider_verify' p.pk 'revoke' %}" style="margin:0">{% csrf_token %}
+        <form onsubmit="return confirm('Revoke verification? Their services will be unpublished.')" method="post" action="{% url 'accounts:provider_verify' p.pk 'revoke' %}" style="margin:0">{% csrf_token %}
           <button type="submit" style="color:var(--err);background:none;border:0;cursor:pointer">Revoke</button>
         </form>
         {% else %}

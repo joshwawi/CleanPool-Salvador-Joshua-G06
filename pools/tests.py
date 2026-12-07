@@ -420,3 +420,209 @@ class PaginationTests(TestCase):
         self.assertEqual(len(self.client.get(reverse("pools:pool_list") + "?page=2").context["pools"]), 2)
         for bad in ("abc", "999", "-1"):
             self.assertEqual(self.client.get(reverse("pools:pool_list") + f"?page={bad}").status_code, 200)
+
+
+class ValidationAndErrorHandlingTests(TestCase):
+    """Server-side business rules, custom error pages, safe handling of bad IDs."""
+
+    def setUp(self):
+        from datetime import date, timedelta
+        self.day = date.today() + timedelta(days=10)
+        self.prov = make_user("vp@test.com", "provider")
+        self.c1 = make_user("vc1@test.com", "client")
+        self.c2 = make_user("vc2@test.com", "client")
+        self.svc = Service.objects.create(provider=self.prov, title="Validation svc", service_area="X",
+                                          price_per_sqm=Decimal("10"), is_published=True)
+
+    def login(self, email):
+        self.client.login(username=email, password=PW)
+
+    def _pool_data(self, **over):
+        data = {"service": self.svc.pk, "title": "Friday cleaning", "location": "Tower 2",
+                "scheduled_date": self.day.isoformat(), "max_participants": 5, "notes": "",
+                "business_name": "Biz One", "area_sqm": "50"}
+        data.update(over)
+        return data
+
+    def test_pool_rejects_bad_dates_and_sizes(self):
+        from datetime import date, timedelta
+        from .models import Pool
+        self.login("vc1@test.com")
+        for bad in ({"scheduled_date": date.today().isoformat()},
+                    {"scheduled_date": (date.today() - timedelta(days=3)).isoformat()},
+                    {"scheduled_date": (date.today() + timedelta(days=900)).isoformat()},
+                    {"max_participants": 1}, {"max_participants": 500}, {"area_sqm": "5"},
+                    {"area_sqm": "-20"}, {"business_name": "   "}, {"title": "abc"}):
+            r = self.client.post(reverse("pools:pool_create"), self._pool_data(**bad))
+            self.assertEqual(r.status_code, 200, bad)
+        self.assertEqual(Pool.objects.count(), 0)
+
+    def test_no_double_booking_same_date(self):
+        from .models import Pool
+        self.login("vc1@test.com")
+        self.assertEqual(self.client.post(reverse("pools:pool_create"), self._pool_data()).status_code, 302)
+        r = self.client.post(reverse("pools:pool_create"), self._pool_data(title="Another pool"))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Pool.objects.count(), 1)
+
+    def test_cannot_join_two_pools_on_same_date(self):
+        from .models import Pool
+        self.login("vc1@test.com")
+        self.client.post(reverse("pools:pool_create"), self._pool_data())
+        self.client.logout()
+        self.login("vc2@test.com")
+        p1 = Pool.objects.get()
+        self.client.post(reverse("pools:pool_create"), self._pool_data(title="Second pool", business_name="Biz Two"))
+        self.assertEqual(Pool.objects.count(), 2)  # c2 created a pool that day...
+        self.client.post(reverse("pools:pool_join", args=[p1.pk]), {"business_name": "Biz Two", "area_sqm": "30"})
+        self.assertEqual(p1.memberships.count(), 1)  # ...so joining another on the same day is refused
+
+    def test_tier_discount_must_increase_with_size(self):
+        from .models import PricingTier
+        PricingTier.objects.create(service=self.svc, min_participants=3, discount_percent=Decimal("10"))
+        self.login("vp@test.com")
+        self.client.post(reverse("pools:tier_add", args=[self.svc.pk]), {"min_participants": 5, "discount_percent": "5"})
+        self.client.post(reverse("pools:tier_add", args=[self.svc.pk]), {"min_participants": 2, "discount_percent": "15"})
+        self.assertEqual(self.svc.tiers.count(), 1)
+        self.client.post(reverse("pools:tier_add", args=[self.svc.pk]), {"min_participants": 5, "discount_percent": "20"})
+        self.assertEqual(self.svc.tiers.count(), 2)
+
+    def test_service_with_pools_cannot_be_deleted_but_does_not_crash(self):
+        from .models import Pool
+        Pool.objects.create(created_by=self.c1, service=self.svc, title="Existing pool", location="Loc",
+                            scheduled_date=self.day)
+        self.login("vp@test.com")
+        r = self.client.post(reverse("pools:service_delete", args=[self.svc.pk]), follow=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(Service.objects.filter(pk=self.svc.pk).exists())
+        self.assertContains(r, "cannot be deleted")
+
+    def test_bad_ids_return_404_not_500(self):
+        self.login("vc1@test.com")
+        for name in ("pool_detail", "pool_edit", "pool_join"):
+            self.assertEqual(self.client.get(reverse(f"pools:{name}", args=[99999])).status_code
+                             if name != "pool_join" else self.client.post(reverse(f"pools:{name}", args=[99999])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("pools:membership_edit", args=[99999])).status_code, 404)
+        self.assertEqual(self.client.get("/definitely/not/a/page/").status_code, 404)
+
+    def test_custom_404_page_has_no_debug_info(self):
+        self.login("vc1@test.com")
+        r = self.client.get("/pools/424242/")
+        self.assertContains(r, "404 – Page not found", status_code=404)
+        self.assertNotContains(r, "Traceback", status_code=404)
+
+    def test_custom_500_page_has_no_traceback(self):
+        from unittest import mock
+        from django.test import Client
+        admin = make_user("va@test.com", "admin")
+        c = Client(raise_request_exception=False)
+        c.login(username="va@test.com", password=PW)
+        with mock.patch("accounts.views.User.objects") as m:
+            m.count.side_effect = RuntimeError("boom secret")
+            m.filter.side_effect = RuntimeError("boom secret")
+            r = c.get(reverse("accounts:admin_dashboard"))
+        self.assertContains(r, "500 – Something went wrong", status_code=500)
+        self.assertNotContains(r, "boom secret", status_code=500)
+        self.assertNotContains(r, "Traceback", status_code=500)
+
+    def test_pool_in_the_past_cannot_be_joined(self):
+        from datetime import date, timedelta
+        from .models import Pool
+        old = Pool.objects.create(created_by=self.c1, service=self.svc, title="Old pool", location="Loc",
+                                  scheduled_date=date.today() - timedelta(days=1))
+        self.login("vc2@test.com")
+        self.client.post(reverse("pools:pool_join", args=[old.pk]), {"business_name": "Biz", "area_sqm": "20"})
+        self.assertEqual(old.memberships.count(), 0)
+
+
+class DataIntegrityTests(TestCase):
+    def setUp(self):
+        from datetime import date, timedelta
+        self.today = date.today()
+        self.prov = make_user("dp@test.com", "provider")
+        self.c1 = make_user("dc1@test.com", "client")
+        self.c2 = make_user("dc2@test.com", "client")
+        self.svc = Service.objects.create(provider=self.prov, title="Integrity svc", service_area="X",
+                                          price_per_sqm=Decimal("10"), is_published=True)
+
+    def _pool(self, i=0, owner=None):
+        from datetime import timedelta
+        from .models import Pool, PoolMembership
+        owner = owner or self.c1
+        pool = Pool.objects.create(created_by=owner, service=self.svc, title=f"Integrity pool {i}", location="Loc",
+                                   scheduled_date=self.today + timedelta(days=20 + i))
+        PoolMembership.objects.create(pool=pool, client=owner, business_name="Biz", area_sqm=Decimal("20"))
+        return pool
+
+    def test_database_check_constraints_reject_bad_rows(self):
+        from django.db import IntegrityError, transaction
+        from .models import Pool, PoolMembership
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PricingTier.objects.create(service=self.svc, min_participants=3, discount_percent=Decimal("99"))
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Service.objects.create(provider=self.prov, title="Free svc", service_area="X", price_per_sqm=Decimal("0"))
+        pool = self._pool()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PoolMembership.objects.create(pool=pool, client=self.c2, business_name="Tiny", area_sqm=Decimal("1"))
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Pool.objects.filter(pk=pool.pk).update(max_participants=1)
+
+    def test_duplicate_membership_rejected_by_database(self):
+        from django.db import IntegrityError, transaction
+        from .models import PoolMembership
+        pool = self._pool()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PoolMembership.objects.create(pool=pool, client=self.c1, business_name="Dup", area_sqm=Decimal("20"))
+
+    def test_user_with_pools_cannot_be_hard_deleted(self):
+        from django.db.models import ProtectedError
+        self._pool()
+        with self.assertRaises(ProtectedError):
+            self.c1.delete()
+
+    def test_list_page_query_count_does_not_grow_with_rows(self):
+        PricingTier.objects.create(service=self.svc, min_participants=2, discount_percent=Decimal("10"))
+        self.client.login(username="dc2@test.com", password=PW)
+        self._pool(0)
+        with self.assertNumQueries(7):  # fixed cost for 1 pool
+            self.client.get(reverse("pools:pool_list"))
+        for i in range(1, 6):
+            self._pool(i)
+        with self.assertNumQueries(7):  # same cost for 6 pools -> no N+1
+            self.client.get(reverse("pools:pool_list"))
+
+    def test_destructive_actions_reject_get(self):
+        pool = self._pool()
+        tier = PricingTier.objects.create(service=self.svc, min_participants=2, discount_percent=Decimal("10"))
+        self.client.login(username="dc1@test.com", password=PW)
+        self.assertEqual(self.client.get(reverse("pools:pool_cancel", args=[pool.pk])).status_code, 405)
+        self.assertEqual(self.client.get(reverse("pools:pool_join", args=[pool.pk])).status_code, 405)
+        self.client.logout()
+        self.client.login(username="dp@test.com", password=PW)
+        self.assertEqual(self.client.get(reverse("pools:tier_delete", args=[tier.pk])).status_code, 405)
+        self.assertEqual(self.client.get(reverse("pools:pool_action", args=[pool.pk, "confirm"])).status_code, 405)
+        self.assertTrue(PricingTier.objects.filter(pk=tier.pk).exists())
+
+    def test_delete_pages_ask_for_confirmation_first(self):
+        pool = self._pool()
+        self.client.login(username="dc1@test.com", password=PW)
+        r = self.client.get(reverse("pools:pool_delete", args=[pool.pk]))
+        self.assertEqual(r.status_code, 200)  # confirmation page, nothing deleted yet
+        self.assertTrue(type(pool).objects.filter(pk=pool.pk).exists())
+        self.assertContains(r, "csrfmiddlewaretoken")
+
+    def test_join_redirects_after_post_and_double_submit_is_harmless(self):
+        pool = self._pool()
+        self.client.login(username="dc2@test.com", password=PW)
+        url = reverse("pools:pool_join", args=[pool.pk])
+        data = {"business_name": "Biz Two", "area_sqm": "25"}
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.assertEqual(self.client.post(url, data).status_code, 302)  # second click
+        self.assertEqual(pool.memberships.count(), 2)
+
+    def test_discount_uses_best_reached_tier(self):
+        PricingTier.objects.create(service=self.svc, min_participants=2, discount_percent=Decimal("10"))
+        PricingTier.objects.create(service=self.svc, min_participants=4, discount_percent=Decimal("20"))
+        self.assertEqual(self.svc.discount_for(1), Decimal("0"))
+        self.assertEqual(self.svc.discount_for(3), Decimal("10"))
+        self.assertEqual(self.svc.discount_for(9), Decimal("20"))

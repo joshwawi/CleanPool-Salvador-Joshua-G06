@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Session expired{% endblock %}
+{% block content %}
+<div class="card">
+  <h1>Your form session expired</h1>
+  <p>For your security the request was rejected (missing or expired security token). Please go back, refresh the page and submit the form again.</p>
+  <a class="btn" href="{% url 'accounts:dashboard' %}">Go to my dashboard</a>
+</div>
+{% endblock %}

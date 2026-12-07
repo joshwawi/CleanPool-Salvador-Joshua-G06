@@ -3,6 +3,9 @@ from django.contrib.auth import password_validation
 
 from .models import User
 
+MAX_PHOTO_BYTES = 2 * 1024 * 1024
+ALLOWED_PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
 
 class RegistrationForm(forms.ModelForm):
     # Admin accounts cannot be self-registered.
@@ -59,6 +62,16 @@ class ProfileForm(forms.ModelForm):
     class Meta:
         model = User
         fields = ["full_name", "email", "phone", "profile_photo"]
+
+    def clean_profile_photo(self):
+        photo = self.cleaned_data.get("profile_photo")
+        # Only validate a newly uploaded file (an unchanged photo is a FieldFile, not an UploadedFile).
+        if photo and hasattr(photo, "content_type"):
+            if photo.size > MAX_PHOTO_BYTES:
+                raise forms.ValidationError("Profile photo must be 2 MB or smaller.")
+            if photo.content_type not in ALLOWED_PHOTO_TYPES:
+                raise forms.ValidationError("Upload a JPG, PNG or WebP image.")
+        return photo
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip().lower()

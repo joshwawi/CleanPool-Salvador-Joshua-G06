@@ -1,16 +1,17 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import ProtectedError, Q
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from accounts.decorators import role_required
 from accounts.models import User
 
-from .forms import MembershipForm, PoolForm, PricingTierForm, ServiceForm
+from .forms import MembershipForm, PoolForm, PricingTierForm, ServiceForm, active_pool_on
 from .models import Pool, PoolMembership, PricingTier, Service
 
 provider_only = role_required(User.ROLE_PROVIDER)
@@ -75,7 +76,11 @@ def service_edit(request, pk):
 def service_delete(request, pk):
     service = _own_service(request, pk)
     if request.method == "POST":
-        service.delete()
+        try:
+            service.delete()
+        except ProtectedError:  # Pool.service is on_delete=PROTECT
+            messages.error(request, "This service has pools and cannot be deleted. Unpublish it instead.")
+            return redirect("pools:service_detail", pk=service.pk)
         messages.success(request, "Service deleted.")
         return redirect("pools:service_list")
     return render(request, "pools/confirm_delete.html", {"obj": service, "what": "service", "back": "pools:service_detail"})
@@ -133,7 +138,8 @@ def _can_view_pool(user, pool):
 @client_only
 def pool_list(request):
     """Open pools on published services that the client can join."""
-    pools = Pool.objects.filter(status=Pool.STATUS_OPEN, service__is_published=True).select_related("service")
+    pools = Pool.objects.filter(status=Pool.STATUS_OPEN, service__is_published=True,
+                                scheduled_date__gt=timezone.localdate()).select_related("service").prefetch_related("memberships", "service__tiers")
     q = request.GET.get("q", "").strip()
     if q:
         pools = pools.filter(Q(title__icontains=q) | Q(location__icontains=q) | Q(service__title__icontains=q)
@@ -147,6 +153,7 @@ def pool_list(request):
 @client_only
 def my_pools(request):
     memberships = (request.user.pool_memberships.select_related("pool", "pool__service")
+                   .prefetch_related("pool__memberships", "pool__service__tiers")
                    .order_by("pool__scheduled_date", "pk"))
     memberships, qs = paginate(request, memberships)
     return render(request, "pools/my_pools.html", {"memberships": memberships, "page_obj": memberships, "qs": qs})
@@ -155,7 +162,7 @@ def my_pools(request):
 # ---------- Client: create / read / update / delete a pool ----------
 @client_only
 def pool_create(request):
-    form = PoolForm(request.POST or None)
+    form = PoolForm(request.POST or None, user=request.user)
     if request.method == "POST":
         if form.is_valid():
             with transaction.atomic():
@@ -174,12 +181,14 @@ def pool_create(request):
 
 @login_required
 def pool_detail(request, pk):
-    pool = get_object_or_404(Pool.objects.select_related("service", "created_by"), pk=pk)
+    pool = get_object_or_404(Pool.objects.select_related("service", "created_by")
+                             .prefetch_related("memberships", "service__tiers"), pk=pk)
     user = request.user
     if not _can_view_pool(user, pool):
         raise PermissionDenied
     mine = _membership(pool, user) if user.role == User.ROLE_CLIENT else None
-    can_join = user.role == User.ROLE_CLIENT and mine is None and pool.is_open and not pool.is_full
+    can_join = (user.role == User.ROLE_CLIENT and mine is None and pool.is_open and not pool.is_full
+                and pool.scheduled_date > timezone.localdate())
     ctx = {
         "pool": pool, "mine": mine, "can_join": can_join,
         "join_form": MembershipForm() if can_join else None,
@@ -198,7 +207,7 @@ def pool_edit(request, pk):
     if not pool.is_open:
         messages.error(request, "Only open pools can be edited.")
         return redirect("pools:pool_detail", pk=pool.pk)
-    form = PoolForm(request.POST or None, instance=pool)
+    form = PoolForm(request.POST or None, instance=pool, user=request.user)
     if request.method == "POST":
         if form.is_valid():
             form.save()
@@ -211,13 +220,14 @@ def pool_edit(request, pk):
 @require_POST
 @client_only
 def pool_cancel(request, pk):
-    pool = get_object_or_404(Pool, pk=pk, created_by=request.user)
-    if not pool.is_open:
-        messages.error(request, "Only open pools can be cancelled.")
-    else:
-        pool.status = Pool.STATUS_CANCELLED
-        pool.save(update_fields=["status", "updated_at"])
-        messages.success(request, "Pool cancelled.")
+    with transaction.atomic():
+        pool = get_object_or_404(Pool.objects.select_for_update(), pk=pk, created_by=request.user)
+        if not pool.is_open:
+            messages.error(request, "Only open pools can be cancelled.")
+        else:
+            pool.status = Pool.STATUS_CANCELLED
+            pool.save(update_fields=["status", "updated_at"])
+            messages.success(request, "Pool cancelled.")
     return redirect("pools:pool_detail", pk=pool.pk)
 
 
@@ -246,6 +256,10 @@ def pool_join(request, pk):
             messages.error(request, "You already joined this pool.")
         elif pool.is_full:
             messages.error(request, "This pool is full.")
+        elif pool.scheduled_date <= timezone.localdate():
+            messages.error(request, "This pool's date has already passed, so it can no longer be joined.")
+        elif active_pool_on(request.user, pool.scheduled_date):
+            messages.error(request, "Your business is already in an active pool on that date.")
         else:
             form = MembershipForm(request.POST)
             if form.is_valid():
@@ -269,7 +283,12 @@ def membership_edit(request, pk):
     form = MembershipForm(request.POST or None, instance=m)
     if request.method == "POST":
         if form.is_valid():
-            form.save()
+            with transaction.atomic():
+                pool = Pool.objects.select_for_update().get(pk=m.pool_id)  # re-check status under a lock
+                if not pool.is_open:
+                    messages.error(request, "The pool was confirmed or cancelled; your share can no longer change.")
+                    return redirect("pools:pool_detail", pk=pool.pk)
+                form.save()
             messages.success(request, "Your share was updated.")
             return redirect("pools:pool_detail", pk=m.pool_id)
         messages.error(request, "Please correct the errors below.")
@@ -279,22 +298,25 @@ def membership_edit(request, pk):
 @require_POST
 @client_only
 def membership_leave(request, pk):
-    m = get_object_or_404(PoolMembership.objects.select_related("pool"), pk=pk, client=request.user)
-    if m.is_creator:
-        messages.error(request, "You created this pool. Cancel or delete it instead of leaving.")
-    elif not m.pool.is_open:
-        messages.error(request, "You can only leave while the pool is open.")
-    else:
-        m.delete()
-        messages.success(request, "You left the pool.")
-        return redirect("pools:my_pools")
+    with transaction.atomic():
+        m = get_object_or_404(PoolMembership.objects.select_related("pool"), pk=pk, client=request.user)
+        pool = Pool.objects.select_for_update().get(pk=m.pool_id)
+        if m.is_creator:
+            messages.error(request, "You created this pool. Cancel or delete it instead of leaving.")
+        elif not pool.is_open:
+            messages.error(request, "You can only leave while the pool is open.")
+        else:
+            m.delete()
+            messages.success(request, "You left the pool.")
+            return redirect("pools:my_pools")
     return redirect("pools:pool_detail", pk=m.pool_id)
 
 
 # ---------- Provider: handle pools on own services ----------
 @provider_only
 def provider_pools(request):
-    pools = Pool.objects.filter(service__provider=request.user).select_related("service")
+    pools = (Pool.objects.filter(service__provider=request.user).select_related("service")
+             .prefetch_related("memberships", "service__tiers"))
     status = request.GET.get("status", "")
     if status in dict(Pool.STATUS_CHOICES):
         pools = pools.filter(status=status)
@@ -307,38 +329,42 @@ def provider_pools(request):
 @login_required
 def pool_action(request, pk, action):
     """Status changes: provider confirm/decline/complete own pools; admin may cancel any pool."""
-    pool = get_object_or_404(Pool, pk=pk)
     user = request.user
-    if user.role == User.ROLE_PROVIDER and pool.service.provider_id == user.pk:
-        allowed = {"confirm", "decline", "complete"}
-    elif user.role == User.ROLE_ADMIN:
-        allowed = {"cancel"}
-    else:
-        raise PermissionDenied
-    if action not in allowed:
-        raise PermissionDenied
+    with transaction.atomic():
+        # Lock the row so two people (e.g. provider confirming while a client leaves) cannot race.
+        pool = get_object_or_404(Pool.objects.select_for_update(), pk=pk)
+        if user.role == User.ROLE_PROVIDER and pool.service.provider_id == user.pk:
+            allowed = {"confirm", "decline", "complete"}
+        elif user.role == User.ROLE_ADMIN:
+            allowed = {"cancel"}
+        else:
+            raise PermissionDenied
+        if action not in allowed:
+            raise PermissionDenied
 
-    if action == "confirm":
-        if not pool.is_open:
-            messages.error(request, "Only open pools can be confirmed.")
-        elif pool.participant_count < Pool.MIN_TO_CONFIRM:
-            messages.error(request, f"A pool needs at least {Pool.MIN_TO_CONFIRM} businesses before it can be confirmed.")
-        else:
-            pool.status = Pool.STATUS_CONFIRMED
-            messages.success(request, "Pool confirmed. Members can no longer change their shares.")
-    elif action == "complete":
-        if pool.status != Pool.STATUS_CONFIRMED:
-            messages.error(request, "Only confirmed pools can be marked completed.")
-        else:
-            pool.status = Pool.STATUS_COMPLETED
-            messages.success(request, "Pool marked as completed.")
-    else:  # decline / cancel
-        if pool.status not in (Pool.STATUS_OPEN, Pool.STATUS_CONFIRMED):
-            messages.error(request, "This pool can no longer be cancelled.")
-        else:
-            pool.status = Pool.STATUS_CANCELLED
-            messages.success(request, "Pool cancelled.")
-    pool.save(update_fields=["status", "updated_at"])
+        if action == "confirm":
+            if not pool.is_open:
+                messages.error(request, "Only open pools can be confirmed.")
+            elif pool.scheduled_date <= timezone.localdate():
+                messages.error(request, "The scheduled date has already passed; this pool can no longer be confirmed.")
+            elif pool.participant_count < Pool.MIN_TO_CONFIRM:
+                messages.error(request, f"A pool needs at least {Pool.MIN_TO_CONFIRM} businesses before it can be confirmed.")
+            else:
+                pool.status = Pool.STATUS_CONFIRMED
+                messages.success(request, "Pool confirmed. Members can no longer change their shares.")
+        elif action == "complete":
+            if pool.status != Pool.STATUS_CONFIRMED:
+                messages.error(request, "Only confirmed pools can be marked completed.")
+            else:
+                pool.status = Pool.STATUS_COMPLETED
+                messages.success(request, "Pool marked as completed.")
+        else:  # decline / cancel
+            if pool.status not in (Pool.STATUS_OPEN, Pool.STATUS_CONFIRMED):
+                messages.error(request, "This pool can no longer be cancelled.")
+            else:
+                pool.status = Pool.STATUS_CANCELLED
+                messages.success(request, "Pool cancelled.")
+        pool.save(update_fields=["status", "updated_at"])
     if user.role == User.ROLE_ADMIN:
         return redirect("pools:admin_pools")
     return redirect("pools:pool_detail", pk=pool.pk)
@@ -347,7 +373,8 @@ def pool_action(request, pk, action):
 # ---------- Admin: oversight ----------
 @role_required(User.ROLE_ADMIN)
 def admin_pools(request):
-    pools = Pool.objects.select_related("service", "created_by", "service__provider")
+    pools = (Pool.objects.select_related("service", "created_by", "service__provider")
+             .prefetch_related("memberships", "service__tiers"))
     status = request.GET.get("status", "")
     if status in dict(Pool.STATUS_CHOICES):
         pools = pools.filter(status=status)
