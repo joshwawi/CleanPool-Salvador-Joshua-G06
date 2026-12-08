@@ -4,6 +4,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -13,7 +14,7 @@ from .decorators import role_required
 from .forms import LoginForm, ProfileForm, RegistrationForm
 from pools.models import Pool, Service
 
-from .models import User
+from .models import StoredFile, User
 
 ROLE_HOME = {
     User.ROLE_CLIENT: "accounts:client_dashboard",
@@ -169,3 +170,12 @@ def profile_edit(request):
             return redirect("accounts:profile")
         messages.error(request, "Please correct the errors below.")
     return render(request, "accounts/profile_edit.html", {"form": form})
+
+
+@login_required
+def media_file(request, name):
+    """Serve an uploaded file from the database to its owner (or an administrator)."""
+    if request.user.role != User.ROLE_ADMIN and name != request.user.profile_photo.name:
+        raise Http404
+    stored = get_object_or_404(StoredFile, name=name)
+    return HttpResponse(bytes(stored.content), content_type=stored.content_type)

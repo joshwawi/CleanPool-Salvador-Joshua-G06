@@ -67,3 +67,18 @@ class User(AbstractBaseUser, PermissionsMixin):
     @property
     def is_locked(self):
         return bool(self.locked_until and self.locked_until > timezone.now())
+
+
+class StoredFile(models.Model):
+    """An uploaded file kept in the database (see accounts/storage.py)."""
+
+    name = models.CharField(max_length=255, unique=True)
+    content = models.BinaryField()
+    content_type = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "stored_files"
+
+    def __str__(self):
+        return self.name
