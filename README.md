@@ -1,11 +1,37 @@
 # CleanPool: Bulk Cleaning Service Marketplace
 
+**Live site:** https://cleanpool-salvador-joshua-g06.onrender.com  
+**Repository:** https://github.com/joshwawi/CleanPool-Salvador-Joshua-G06  
+**Final SRS/SDD:** `docs/CleanPool-Salvador-Joshua-G06-SRS.pdf`
+
+Free hosting sleeps when unused, so the first page load can take about a minute.
+
+## Test accounts (test passwords only)
+| Role | Email | Password |
+|---|---|---|
+| Client | client1@cleanpool.test | CleanPool#2026 |
+| Client | client2@cleanpool.test | CleanPool#2026 |
+| Provider | provider@cleanpool.test | CleanPool#2026 |
+| Admin | admin@cleanpool.test | CleanPool#2026 |
+
+## Deployment steps (Render + Supabase)
+1. Create a Supabase project, open **Connect**, and copy the **Session pooler** host, port (5432), user and database.
+2. On Render choose **New > Web Service**, connect this repository and select the `main` branch.
+3. Set Language `Python 3`, Build Command `bash build.sh`, Start Command `gunicorn cleanpool.wsgi:application`, plan Free.
+4. Add the environment variables `SECRET_KEY`, `DEBUG=False`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_SSLMODE=require`.
+5. Deploy. `build.sh` installs packages, runs `collectstatic` and `migrate`, and loads the demo data.
+6. Open the HTTPS link and test each role, the core feature, and an invalid URL (custom 404).
+
+`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` and secure cookies include the Render domain automatically
+(`RENDER_EXTERNAL_HOSTNAME`). On another host, set `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` and `COOKIE_SECURE=True`.
+Static files are served by WhiteNoise. Profile photos are stored in PostgreSQL.
+
 **Phase 1 – Account Feature** (Django + PostgreSQL/Supabase).
 Registration, login/logout with lockout (BR-03), suspension check (BR-04), role-based dashboards (Client / Provider / Admin), and own-profile view/edit.
 
-## Setup
+## Local setup
 ```bash
-python -m venv venv
+py -3.12 -m venv venv           # use Python 3.12; Django 5.1 tests fail on 3.15
 venv\Scripts\activate          # Windows  (source venv/bin/activate on macOS/Linux)
 pip install -r requirements.txt
 cp .env.example .env           # then fill in your PostgreSQL / Supabase credentials
