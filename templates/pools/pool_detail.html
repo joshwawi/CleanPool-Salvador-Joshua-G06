@@ -17,7 +17,7 @@
 
   {% if user.role == 'client' and is_owner and pool.is_open %}
     <a class="btn" href="{% url 'pools:pool_edit' pool.pk %}">Edit pool</a>
-    <form method="post" action="{% url 'pools:pool_cancel' pool.pk %}" style="display:inline">{% csrf_token %}<button class="btn secondary" type="submit">Cancel pool</button></form>
+    <form onsubmit="return confirm('Cancel this pool? Members will no longer be able to join.')" method="post" action="{% url 'pools:pool_cancel' pool.pk %}" style="display:inline">{% csrf_token %}<button class="btn secondary" type="submit">Cancel pool</button></form>
   {% endif %}
   {% if user.role == 'client' and is_owner %}<a class="btn secondary" href="{% url 'pools:pool_delete' pool.pk %}">Delete pool</a>{% endif %}
 
@@ -31,11 +31,11 @@
       <form method="post" action="{% url 'pools:pool_action' pool.pk 'complete' %}" style="display:inline">{% csrf_token %}<button class="btn" type="submit">Mark completed</button></form>
     {% endif %}
     {% if pool.status == 'open' or pool.status == 'confirmed' %}
-      <form method="post" action="{% url 'pools:pool_action' pool.pk 'decline' %}" style="display:inline">{% csrf_token %}<button class="btn secondary" type="submit">Decline / cancel</button></form>
+      <form onsubmit="return confirm('Decline / cancel this pool?')" method="post" action="{% url 'pools:pool_action' pool.pk 'decline' %}" style="display:inline">{% csrf_token %}<button class="btn secondary" type="submit">Decline / cancel</button></form>
     {% endif %}
   {% endif %}
   {% if user.role == 'admin' and pool.status == 'open' or user.role == 'admin' and pool.status == 'confirmed' %}
-    <form method="post" action="{% url 'pools:pool_action' pool.pk 'cancel' %}" style="display:inline">{% csrf_token %}<button class="btn secondary" type="submit">Cancel pool (admin)</button></form>
+    <form onsubmit="return confirm('Cancel this pool as administrator?')" method="post" action="{% url 'pools:pool_action' pool.pk 'cancel' %}" style="display:inline">{% csrf_token %}<button class="btn secondary" type="submit">Cancel pool (admin)</button></form>
   {% endif %}
 </div>
 
@@ -51,7 +51,7 @@
       <td>{% if m.client_id == user.pk and pool.is_open %}
         <a href="{% url 'pools:membership_edit' m.pk %}">Edit</a>
         {% if not m.is_creator %}
-        <form method="post" action="{% url 'pools:membership_leave' m.pk %}" style="display:inline">{% csrf_token %}<button style="color:var(--err);background:none;border:0;cursor:pointer">Leave</button></form>
+        <form onsubmit="return confirm('Leave this pool?')" method="post" action="{% url 'pools:membership_leave' m.pk %}" style="display:inline">{% csrf_token %}<button style="color:var(--err);background:none;border:0;cursor:pointer">Leave</button></form>
         {% endif %}
       {% endif %}</td>
     </tr>

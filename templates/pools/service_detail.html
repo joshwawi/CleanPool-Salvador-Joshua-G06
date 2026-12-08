@@ -22,7 +22,7 @@
     {% for t in tiers %}
     <tr>
       <td>{{ t.min_participants }}+</td><td>{{ t.discount_percent }}%</td><td>₱{{ t.discounted_price }}</td>
-      <td><form method="post" action="{% url 'pools:tier_delete' t.pk %}" style="margin:0">{% csrf_token %}<button style="color:var(--err);background:none;border:0;cursor:pointer">Remove</button></form></td>
+      <td><form onsubmit="return confirm('Remove this pricing tier?')" method="post" action="{% url 'pools:tier_delete' t.pk %}" style="margin:0">{% csrf_token %}<button style="color:var(--err);background:none;border:0;cursor:pointer">Remove</button></form></td>
     </tr>
     {% endfor %}
   </table>

@@ -88,7 +88,8 @@ def dashboard_redirect(request):
 
 @role_required(User.ROLE_CLIENT)
 def client_dashboard(request):
-    memberships = request.user.pool_memberships.select_related("pool", "pool__service")
+    memberships = (request.user.pool_memberships.select_related("pool", "pool__service")
+                   .prefetch_related("pool__memberships", "pool__service__tiers"))
     active = [m for m in memberships if m.pool.status in (Pool.STATUS_OPEN, Pool.STATUS_CONFIRMED)]
     ctx = {
         "pool_count": len(memberships),
